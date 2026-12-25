@@ -1,0 +1,16 @@
+[package]
+name = "koris-client"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/privchat/koris-client"
+
+[dependencies]
+serde_json = "1"
+koris-protocol = { git = "https://github.com/privchat/koris-protocol.git", rev = "3a15bc2681e0e33f908d65765f7f42801c73242f" }
+msgtrans = { version = "=2.0.0", default-features = false, features = ["tcp-tls"] }
+tokio = { version = "1", features = ["time"] }
+base64 = "0.22"
+anyhow = "1"
+[dev-dependencies]
+tokio = { version = "1", features = ["macros","rt-multi-thread"] }

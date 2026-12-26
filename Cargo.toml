@@ -8,7 +8,7 @@ repository = "https://github.com/privchat/koris-client"
 [dependencies]
 serde_json = "1"
 koris-protocol = { git = "https://github.com/privchat/koris-protocol.git", rev = "9c4ce3bec01098330c7ca7981bcf4e089207705d" }
-msgtrans = { git = "https://github.com/zoujiaqing/msgtrans.git", rev = "3b92795da6dd515bb2b6ad9050e59e7cc95bc3f6", default-features = false, features = ["tcp-tls"] }
+msgtrans = { git = "https://github.com/zoujiaqing/msgtrans.git", rev = "f65316f45ffa2492c8f18bd237e37d6f331e2150", default-features = false, features = ["tcp-tls"] }
 tokio = { version = "1", features = ["time","sync","rt","macros"] }
 base64 = "0.22"
 anyhow = "1"

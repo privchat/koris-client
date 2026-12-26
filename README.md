@@ -1,6 +1,6 @@
 # koris-client
 
-Rust request/reply SDK for Koris over msgtrans. The Koris package also exposes this crate as `koris::client`. No server, Raft, protobuf or storage dependencies.
+Rust SDK for Koris over msgtrans. The Koris package also exposes this crate as `koris::client`. No server, Raft, protobuf or storage dependencies.
 
 ```rust
 use koris_client::Client;
@@ -14,4 +14,26 @@ async fn example() -> anyhow::Result<()> {
 }
 ```
 
-Reuse the connection for multiple calls. Remote addresses require a base64 SHA-256 SPKI pin and optionally a TLS server name. Supply an existing credential with `with_token`. Keep tokens out of logs. Use `call` for JSON operations or `request` for a typed protocol reply. A missing key returns None, an empty value returns Some(empty). Watch consumption and automatic lease recovery are outside this request/reply API.
+Koris Binary 1 uses msgtrans framing, request timeouts and server pushes. Select `TlsPolicy::SpkiPin` or `TlsPolicy::CaBundle` with peer verification for remote connections. `LoopbackPlain` is restricted to loopback. The original connect method delegates to the same policies. Reuse a connection, bind one credential using `with_token`, and call `disconnect` when finished. A write timeout leaves its outcome unknown.
+
+Use `namespace("staging")` for the Kotlin key layout, or pass bytes directly to the low-level KV API. A missing key returns None and an empty value returns Some(empty). `subscribe` reserves a bounded queue before sending the request. Stop it with `cancel`. Read a complete snapshot again after a gap, overflow or disconnection. Use `register` and `resume` on the namespace for local or portable sessions.
+
+`ConfigWatcher::start` validates the cache before returning a cold view. Set the scope to the service name, use an operator-assigned history ID and a private cache path. A cached view grants no authority. The watcher reads the pointer and release at one revision, validates, stores atomically and then publishes. Permission loss clears the view. Start a fresh watcher with a valid credential after denial. Call `shutdown` to join the background task.
+
+Run `KORIS_BIN=/absolute/path/to/koris cargo test --locked -- --include-ignored` for isolated live tests. The SDK never starts a server in production.
+
+## Ownership and recovery
+
+- Use `compare_and_set(key, None, value)` to create a missing key. Pass
+  `Some(b"")` to require an existing empty value.
+- Use `register_ttl` for an explicitly managed registration. Call `renew`
+  before expiry and consume the handle with `revoke`. Replacing a registration
+  creates a new lease. Revoking the old lease leaves its replacement intact.
+- Use `SessionMode::Local` or `SessionMode::Portable` for connection-bound
+  registrations. Move the handle into `resume` and retain the replacement.
+  Reconcile uncertain outcomes against the live directory.
+- Use `publish` for a small immutable release and its active pointer. A false
+  result indicates a comparison conflict. Read the pointer after a write timeout.
+- `SnapshotCache::reset_history` requires a new history ID and an authorization
+  callback that verifies the replacement against independent watermarks and
+  records the decision. Return an error to leave the old baseline in place.

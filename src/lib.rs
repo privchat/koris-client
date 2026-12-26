@@ -3,59 +3,10 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub use koris_protocol as protocol;
 use msgtrans::{RequestOptions, TcpClientConfig, TransportClient, TransportClientBuilder};
-use protocol::{Command, Reply, LIMIT, REQUEST};
+use protocol::{Command, Reply, LIMIT};
 use std::{net::SocketAddr, time::Duration};
-pub struct Client(TransportClient, Option<String>);
-impl Client {
-    pub async fn connect(
-        addr: SocketAddr,
-        pin: Option<String>,
-        server_name: Option<String>,
-    ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            addr.ip().is_loopback() || pin.is_some(),
-            "remote connections require --pin"
-        );
-        let mut tcp = TcpClientConfig::new(&addr.to_string())?;
-        if let Some(pin) = pin {
-            anyhow::ensure!(STANDARD.decode(&pin)?.len() == 32, "invalid pin");
-            tcp = tcp
-                .spki_pins([pin])
-                .server_name(server_name.unwrap_or_else(|| addr.ip().to_string()));
-        }
-        let mut client = TransportClientBuilder::new().protocol(tcp).build().await?;
-        tokio::time::timeout(Duration::from_secs(5), client.connect()).await??;
-
-        Ok(Self(client, None))
-    }
-    pub async fn request(&self, mut input: Command) -> anyhow::Result<Reply> {
-        if input.token.is_none() && input.op != "auth.authenticate" {
-            input.token.clone_from(&self.1);
-        }
-        let data = serde_json::to_vec(&input)?;
-        if data.len() > LIMIT {
-            return Ok(Reply::too_large("request"));
-        }
-        let reply = self
-            .0
-            .request_with_options(
-                data.into(),
-                RequestOptions::default()
-                    .biz_type(REQUEST)
-                    .timeout(Duration::from_secs(6)),
-            )
-            .await?;
-        if reply.len() > LIMIT {
-            return Ok(Reply::too_large("response"));
-        }
-        Ok(serde_json::from_slice(&reply)?)
-    }
-    pub async fn disconnect(self) -> anyhow::Result<()> {
-        self.0.disconnect().await?;
-        Ok(())
-    }
-}
-
+mod link;
+pub use link::*;
 use serde_json::{json, Value};
 
 /// Typed remote failure. Transport and payload decoding failures propagate separately.
@@ -70,7 +21,7 @@ impl std::error::Error for RemoteError {}
 
 impl Client {
     pub fn with_token(mut self, token: String) -> Self {
-        self.1 = Some(token);
+        self.token = Some(token);
         self
     }
     pub async fn call(&self, op: &str, body: Value) -> anyhow::Result<Value> {
@@ -91,12 +42,7 @@ impl Client {
         self.call("maintenance.status", json!({})).await
     }
     pub async fn put(&self, key: &[u8], value: &[u8]) -> anyhow::Result<()> {
-        self.call(
-            "kv.put",
-            json!({"key":STANDARD.encode(key),"value":STANDARD.encode(value)}),
-        )
-        .await?;
-        Ok(())
+        self.put_bytes(key, value).await
     }
     pub async fn get(&self, key: &[u8]) -> anyhow::Result<Option<Vec<u8>>> {
         decode_range(
@@ -163,3 +109,7 @@ mod tests {
         );
     }
 }
+mod snapshot;
+pub use snapshot::*;
+mod services;
+pub use services::*;

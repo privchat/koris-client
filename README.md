@@ -37,3 +37,9 @@ Run `KORIS_BIN=/absolute/path/to/koris cargo test --locked -- --include-ignored`
 - `SnapshotCache::reset_history` requires a new history ID and an authorization
   callback that verifies the replacement against independent watermarks and
   records the decision. Return an error to leave the old baseline in place.
+
+### Cross-SDK acceptance
+
+Build the `interop` example and run `tools/sdk-contract.py` from the matching koris-kotlin source against a disposable Koris binary. The fixture checks namespace isolation, raw binary keys, empty versus absent values, subscription admission and a lost Put reply. A transport error after sending a write leaves the outcome unknown. Reconnect and check the committed version before deciding whether to retry.
+
+For CA rotation, test old roots, overlapping roots and new roots on fresh connections. Check hostname rejection and denied access with retired roots. For SPKI, verify overlap only where a pin set is supported. Never fall back to plaintext or silently switch trust policies. See Koris SPEC P0-2 for the acceptance sequence.

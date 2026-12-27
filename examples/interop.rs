@@ -1,5 +1,7 @@
 //! Disposable test server only. Exercise a typed Rust namespace from Kotlin.
-use koris_client::{Client, ConnectOptions, TlsPolicy};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use koris_client::{protocol, Client, ConnectOptions, RemoteError, TlsPolicy};
+use serde_json::json;
 use std::{env, time::Duration};
 
 async fn tls(port: u16) -> anyhow::Result<()> {
@@ -54,6 +56,91 @@ async fn main() -> anyhow::Result<()> {
     let client = Client::connect(([127, 0, 0, 1], port).into(), None, None).await?;
     let kv = client.namespace("test")?;
     match std::env::args().nth(1).as_deref() {
+        Some("paths") => {
+            let paths = client.namespace("paths")?;
+            for key in env::var("VALID_KEYS")?.split('|') {
+                paths.put(key, b"rust").await?;
+                anyhow::ensure!(
+                    client
+                        .get(format!("/koris/v1/data/paths/kv/{key}").as_bytes())
+                        .await?
+                        .as_deref()
+                        == Some(&b"rust"[..])
+                );
+                anyhow::ensure!(kv.get(key).await?.is_none());
+            }
+            for key in env::var("INVALID_KEYS")?.split('|') {
+                anyhow::ensure!(client.namespace(key).is_err());
+                anyhow::ensure!(protocol::kv_key("paths", key).is_err());
+                anyhow::ensure!(paths.put(key, b"invalid").await.is_err());
+            }
+            paths.put("blank", b"").await?;
+            client.put(b"raw/\xff", b"\0").await?;
+            anyhow::ensure!(client.get(b"raw/\xff").await? == Some(vec![0]));
+        }
+        Some("check-paths") => {
+            let paths = client.namespace("paths")?;
+            for key in env::var("VALID_KEYS")?.split('|') {
+                anyhow::ensure!(paths.get(key).await?.as_deref() == Some(&b"kotlin"[..]));
+            }
+            anyhow::ensure!(paths.get("empty").await? == Some(vec![]));
+            anyhow::ensure!(paths.get("absent").await?.is_none());
+        }
+        Some("lost") => {
+            let e = client
+                .namespace("fault")?
+                .put("rust", b"once")
+                .await
+                .unwrap_err();
+            anyhow::ensure!(e.downcast_ref::<RemoteError>().is_none());
+            return Ok(());
+        }
+        Some("check-lost") => {
+            for key in ["rust", "kotlin"] {
+                let path = protocol::kv_key("fault", key)?;
+                let row = client
+                    .call("kv.range", json!({"key":STANDARD.encode(path)}))
+                    .await?;
+                let version = &row["kvs"][0]["version"];
+                anyhow::ensure!(
+                    version == 1 || version == "1",
+                    "expected one committed version for {key}"
+                );
+                anyhow::ensure!(
+                    client.namespace("fault")?.get(key).await?.as_deref() == Some(&b"once"[..])
+                );
+            }
+        }
+        Some("budget") => {
+            let other = Client::connect(([127, 0, 0, 1], port).into(), None, None).await?;
+            let req =
+                json!({"id":1,"key":STANDARD.encode(b"budget"),"start_revision":1,"coalesce_ms":0});
+            client.call("watch.subscribe", req.clone()).await?;
+            let err = other
+                .call("watch.subscribe", req.clone())
+                .await
+                .unwrap_err();
+            anyhow::ensure!(err
+                .downcast_ref::<RemoteError>()
+                .is_some_and(|e| e.0.code == 8));
+            client.call("watch.cancel", json!({"id":1})).await?;
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match other.call("watch.subscribe", req.clone()).await {
+                        Ok(_) => return Ok::<_, anyhow::Error>(()),
+                        Err(e)
+                            if e.downcast_ref::<RemoteError>()
+                                .is_some_and(|e| e.0.code == 8) =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(10)).await
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            })
+            .await??;
+            other.disconnect().await?;
+        }
         Some("seed") => kv.put("from-rust", "Rust → Kotlin".as_bytes()).await?,
         Some("verify") => {
             anyhow::ensure!(
@@ -66,7 +153,7 @@ async fn main() -> anyhow::Result<()> {
             );
             anyhow::ensure!(kv.get("missing").await?.is_none(), "unexpected value");
         }
-        _ => anyhow::bail!("expected seed or verify"),
+        _ => anyhow::bail!("unknown interop mode"),
     }
     client.disconnect().await
 }

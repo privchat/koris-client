@@ -514,7 +514,7 @@ dependencies = [
 [[package]]
 name = "msgtrans"
 version = "2.0.0"
-source = "git+https://github.com/zoujiaqing/msgtrans.git?rev=f65316f45ffa2492c8f18bd237e37d6f331e2150#f65316f45ffa2492c8f18bd237e37d6f331e2150"
+source = "git+https://github.com/zoujiaqing/msgtrans.git?rev=174bed08f859cf99ddb58bf3bfb2c533b261936a#174bed08f859cf99ddb58bf3bfb2c533b261936a"
 dependencies = [
  "async-trait",
  "bytes",

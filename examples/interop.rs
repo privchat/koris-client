@@ -22,7 +22,37 @@ async fn tls(port: u16) -> anyhow::Result<()> {
             "unexpected TLS identity"
         );
     }
-    let c = Client::connect_with(options(ca, host)).await?;
+    check_release(Client::connect_with(options(ca, host.clone())).await?, "ca").await?;
+    if let Ok(pins) = env::var("KORIS_PINS") {
+        anyhow::ensure!(
+            Client::connect_with(ConnectOptions {
+                addr,
+                tls: TlsPolicy::LoopbackPlain,
+                timeout: Duration::from_secs(4)
+            })
+            .await
+            .is_err(),
+            "plaintext accepted"
+        );
+        let pinned = |list: String| ConnectOptions {
+            addr,
+            tls: TlsPolicy::SpkiPin {
+                pins: list.split(',').map(str::to_owned).collect(),
+                server_name: host.clone(),
+            },
+            timeout: Duration::from_secs(4),
+        };
+        anyhow::ensure!(Client::connect_with(pinned(env::var("KORIS_REJECT_PIN")?))
+            .await
+            .is_err());
+        check_release(Client::connect_with(pinned(pins)).await?, "pin").await?;
+        println!("KORIS_PIN_OK");
+    }
+    println!("KORIS_RUST_TLS_OK");
+    Ok(())
+}
+
+async fn check_release(c: Client, policy: &str) -> anyhow::Result<()> {
     let auth = c
         .call(
             "auth.authenticate",
@@ -42,8 +72,35 @@ async fn tls(port: u16) -> anyhow::Result<()> {
             == Some(b"v4"),
         "release mismatch"
     );
+    if env::var("KORIS_ROTATION").as_deref() == Ok("1") {
+        let stage = env::var("KORIS_STAGE")?;
+        let key = format!("/koris/v1/data/test/kv/rotation-{policy}-{stage}");
+        let scope = koris_client::Scope {
+            cluster_id: c.cluster_id,
+            history_id: "origin".into(),
+            namespace: "test".into(),
+            scope: "rotation".into(),
+        };
+        let snapshot = c.read_snapshot(&scope, key.as_bytes(), 2).await?;
+        let mut feed = c
+            .subscribe(key.as_bytes(), snapshot.revision + 1, 0)
+            .await?;
+        c.put(key.as_bytes(), stage.as_bytes()).await?;
+        let event = tokio::time::timeout(Duration::from_secs(4), feed.next()).await??;
+        anyhow::ensure!(event["events"]
+            .as_array()
+            .is_some_and(|events| events.len() == 1));
+        feed.cancel().await?;
+        anyhow::ensure!(c.get(key.as_bytes()).await?.as_deref() == Some(stage.as_bytes()));
+        let ns = c.namespace("test")?;
+        let lease = ns
+            .register_ttl("rotation-rs", policy, "127.0.0.1".parse()?, 15)
+            .await?;
+        anyhow::ensure!(lease.renew().await? > 0 && ns.addresses("rotation-rs").await?.len() == 1);
+        lease.revoke().await?;
+        anyhow::ensure!(ns.addresses("rotation-rs").await?.is_empty());
+    }
     c.disconnect().await?;
-    println!("KORIS_RUST_TLS_OK");
     Ok(())
 }
 

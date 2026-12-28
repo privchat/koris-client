@@ -284,3 +284,207 @@ async fn real_server() -> anyhow::Result<()> {
     admin.disconnect().await?;
     Ok(())
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires KORIS_BIN"]
+async fn maintenance_routes() -> anyhow::Result<()> {
+    use tokio::time::timeout;
+    let budget = Duration::from_secs(20);
+    let dir = tempfile::tempdir()?;
+    let sockets = (0..6)
+        .map(|_| TcpListener::bind("127.0.0.1:0"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let addresses = sockets
+        .iter()
+        .map(|s| s.local_addr().unwrap())
+        .collect::<Vec<_>>();
+    let peers = addresses[3..]
+        .iter()
+        .map(|a| format!("http://{a}"))
+        .collect::<Vec<_>>();
+    let group = peers
+        .iter()
+        .enumerate()
+        .map(|(i, p)| format!("n{i}={p}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    drop(sockets);
+    let mut nodes = vec![];
+    for i in 0..3 {
+        let name = format!("n{i}");
+        nodes.push(Node(
+            Command::new(std::env::var("KORIS_BIN")?)
+                .current_dir(dir.path())
+                .args([
+                    "--name",
+                    &name,
+                    "--data-dir",
+                    &name,
+                    "--client-addr",
+                    &addresses[i].to_string(),
+                    "--listen-peer-urls",
+                    &peers[i],
+                    "--initial-advertise-peer-urls",
+                    &peers[i],
+                    "--initial-cluster",
+                    &group,
+                    "--handoff-on-term",
+                    "--initial-cluster-token",
+                    "maintenance-test",
+                ])
+                .stdout(Stdio::null())
+                .spawn()?,
+        ));
+    }
+    let mut clients = vec![];
+    for &addr in &addresses[..3] {
+        clients.push(
+            timeout(budget, async {
+                loop {
+                    if let Ok(c) = Client::connect(addr, None, None).await {
+                        if c.status().await.is_ok() {
+                            break c;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await?,
+        );
+    }
+    let mut members = vec![];
+    for c in &clients {
+        members.push(c.monitor_maintenance().await?);
+    }
+    assert!(Routes::new(vec![
+        clients[0].monitor_maintenance().await?,
+        clients[0].monitor_maintenance().await?
+    ])
+    .is_err());
+    let mut states = members.iter().map(Member::subscribe).collect::<Vec<_>>();
+    let routes = Routes::new(members)?;
+    let old = routes.await_leader(budget).await?;
+    let index = |c: &Client| clients.iter().position(|n| std::ptr::eq(n, c)).unwrap();
+    old.put(b"before", b"ok").await?;
+    let lease = old
+        .namespace("routes")?
+        .register(
+            "orders",
+            "worker",
+            "127.0.0.1".parse()?,
+            15,
+            SessionMode::Portable,
+        )
+        .await?;
+    let lease_id = lease.id;
+    let mut original = old.subscribe(b"after", 1, 0).await?;
+    let i = index(old);
+    // A second route has an independent downlink. After enrollment, hold
+    // all server bytes (including the notice) until the leader closes it.
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener as Listener, TcpStream},
+    };
+    let listener = Listener::bind("127.0.0.1:0").await?;
+    let proxy = listener.local_addr()?;
+    let upstream = addresses[i];
+    let (pause, mut paused) = tokio::sync::oneshot::channel();
+    let (late, mut delay) = tokio::sync::oneshot::channel();
+    let (seen, received) = tokio::sync::oneshot::channel();
+    let (release, resume) = tokio::sync::oneshot::channel();
+    let relay = tokio::spawn(async move {
+        let (mut downstream, _) = listener.accept().await?;
+        let mut server = TcpStream::connect(upstream).await?;
+        let (mut from_client, mut to_client) = downstream.split();
+        let (mut from_server, mut to_server) = server.split();
+        // Cancel a status request only after a real response reaches the relay.
+        let mut upstream_copy = std::pin::pin!(tokio::io::copy(&mut from_client, &mut to_server));
+        tokio::select! {
+            biased;
+            _=&mut delay=>{},
+            result=&mut upstream_copy=>return result,
+            result=tokio::io::copy(&mut from_server,&mut to_client)=>return result,
+        }
+        let mut buf = [0; 4096];
+        let n = tokio::select! {
+            result=&mut upstream_copy=>return result,
+            chunk=from_server.read(&mut buf)=>chunk?,
+        };
+        assert!(n > 0);
+        seen.send(()).unwrap();
+        resume.await.unwrap();
+        to_client.write_all(&buf[..n]).await?;
+        tokio::select! {
+            biased;
+            _=&mut paused=>{},
+            result=&mut upstream_copy=>return result,
+            result=tokio::io::copy(&mut from_server,&mut to_client)=>return result,
+        }
+        // No unbounded buffering, no forwarding during the simulated stall.
+        let mut buf = [0; 4096];
+        let mut held = 0;
+        loop {
+            let n = from_server.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            held += n as u64;
+        }
+        to_client.shutdown().await?;
+        Ok::<_, std::io::Error>(held)
+    });
+    let delayed = Client::connect(proxy, None, None).await?;
+    let mut missed = delayed.monitor_maintenance().await?.subscribe();
+    late.send(()).unwrap();
+    timeout(budget, async {
+        tokio::select! {
+            _=received=>{},
+            _=delayed.status()=>panic!("expected a held response"),
+        }
+    })
+    .await?;
+    release.send(()).unwrap();
+    delayed.status().await?;
+    assert_eq!(*missed.borrow(), MemberState::Ready);
+    pause.send(()).unwrap();
+    assert!(Command::new("kill")
+        .args(["-TERM", &nodes[i].0.id().to_string()])
+        .status()?
+        .success());
+    timeout(budget, states[i].wait_for(|s| *s == MemberState::Draining)).await??;
+    let denied = old.put(b"after", b"must-not-send").await.unwrap_err();
+    assert_eq!(denied.downcast_ref::<RemoteError>().unwrap().0.code, 14);
+    let new = routes.await_leader(budget).await?;
+    assert_ne!(index(new), i);
+    assert_eq!(new.get(b"before").await?, Some(b"ok".to_vec()));
+    let ns = new.namespace("routes")?;
+    assert_eq!(ns.resume(lease).await?.id, lease_id);
+    assert_eq!(ns.addresses("orders").await?.len(), 1);
+    new.put(b"after", b"ok").await?;
+    // Recovery is explicit. A new subscription replays the gap independently.
+    let mut replacement = new.subscribe(b"after", 1, 0).await?;
+    assert_eq!(
+        timeout(budget, replacement.next()).await??["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    replacement.cancel().await?;
+    assert!(timeout(budget, original.next()).await?.is_err());
+    assert!(timeout(budget, relay).await??? > 0);
+    timeout(budget, missed.wait_for(|s| *s == MemberState::Disconnected)).await??;
+    let j = index(new);
+    nodes[j].0.kill()?;
+    timeout(
+        budget,
+        states[j].wait_for(|s| *s == MemberState::Disconnected),
+    )
+    .await??;
+    assert!(routes
+        .await_leader(Duration::from_millis(500))
+        .await
+        .is_err());
+    Ok(())
+}

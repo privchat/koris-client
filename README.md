@@ -43,3 +43,36 @@ Run `KORIS_BIN=/absolute/path/to/koris cargo test --locked -- --include-ignored`
 Build the `interop` example and run `tools/sdk-contract.py` from the matching koris-kotlin source against a disposable Koris binary. The fixture checks namespace isolation, raw binary keys, empty versus absent values, subscription admission and a lost Put reply. A transport error after sending a write leaves the outcome unknown. Reconnect and check the committed version before deciding whether to retry.
 
 For CA rotation, test old roots, overlapping roots and new roots on fresh connections. Check hostname rejection and denied access with retired roots. For SPKI, verify overlap only where a pin set is supported. Never fall back to plaintext or silently switch trust policies. See Koris SPEC P0-2 for the acceptance sequence.
+
+## Planned maintenance
+
+Enable `--handoff-on-term` on every member. Connect one authenticated client per
+member using the same identity and scope. Enroll each connection once.
+
+```rust
+use koris_client::{Client, Routes};
+use std::time::Duration;
+
+async fn write(nodes: &[Client]) -> anyhow::Result<()> {
+    let mut members = Vec::new();
+    for node in nodes {
+        members.push(node.monitor_maintenance().await?);
+    }
+    let routes = Routes::new(members)?;
+    let leader = routes.await_leader(Duration::from_secs(4)).await?;
+    leader.put(b"demo/key", b"value").await
+}
+```
+
+Keep the routes for subsequent operations. Select again before each new write.
+A returned client is a point-in-time choice, never a quorum guarantee.
+Direct client calls bypass selection. `Member::subscribe()` returns a Tokio
+watch receiver. Inspect its current value before waiting for changes.
+A draining connection stays withdrawn even if it subsequently disconnects.
+Replace it with a newly enrolled connection after restart. Discovery never
+replays writes, resumes leases or transfers Watch subscriptions.
+
+Calls through a retained client after withdrawal fail locally with code 14.
+A canceled status query may still produce a late response in the msgtrans
+event stream. Only the exact maintenance notice changes a healthy connection
+to Draining. If the notice is lost, connection closure withdraws the member.

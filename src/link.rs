@@ -32,6 +32,7 @@ pub struct Client {
     pub(super) token: Option<String>,
     bound: OnceCell<String>,
     feeds: Feeds,
+    pub(super) state: tokio::sync::watch::Receiver<MemberState>,
     reader: tokio::task::JoinHandle<()>,
     pub(super) addr: SocketAddr,
     pub cluster_id: u64,
@@ -142,6 +143,7 @@ impl Client {
         });
         let overflow = cancel.clone();
         let reader_transport = transport.clone();
+        let (updates, state) = tokio::sync::watch::channel(MemberState::Ready);
         let reader = tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 match event {
@@ -150,6 +152,20 @@ impl Client {
                         if r.biz_type() == protocol::SESSION_PROBE && r.payload().is_empty() =>
                     {
                         r.respond_detached(vec![0, 0])
+                    }
+                    ClientEvent::Message(m) if m.biz_type() == BizType::Status as u8 => {
+                        // msgtrans also forwards unmatched responses as messages.
+                        // Losing a discovery race must not close a healthy link.
+                        match protocol::read_response(m.payload()) {
+                            Ok(Reply::Result(v)) if v == json!({"errors":["DRAINING"]}) => {
+                                updates.send_replace(MemberState::Draining);
+                            }
+                            Ok(Reply::Result(v))
+                                if v["header"]["member_id"].is_string()
+                                    || v["header"]["member_id"].is_u64() => {}
+                            Ok(Reply::Error(_)) => {}
+                            _ => break,
+                        }
                     }
                     ClientEvent::Message(m) if m.biz_type() == protocol::WATCH_PUSH => {
                         let Ok((id, v)) = protocol::read_push(m.payload()) else {
@@ -167,6 +183,13 @@ impl Client {
                     _ => {}
                 }
             }
+            updates.send_if_modified(|state| {
+                if *state != MemberState::Ready {
+                    return false;
+                }
+                *state = MemberState::Disconnected;
+                true
+            });
             routes.lock().unwrap().clear();
             let _ = reader_transport.shutdown().await;
         });
@@ -175,6 +198,7 @@ impl Client {
             token: None,
             bound: OnceCell::new(),
             feeds,
+            state,
             reader,
             cancel,
             cleanup,
@@ -185,6 +209,13 @@ impl Client {
         })
     }
     async fn send(&self, op: BizType, data: Vec<u8>) -> anyhow::Result<Reply> {
+        // A previously selected client may have been withdrawn before use.
+        if *self.state.borrow() != MemberState::Ready {
+            return Ok(Reply::Error(protocol::Error {
+                code: 14,
+                message: "member withdrawn".into(),
+            }));
+        }
         let b = exchange(&self.transport, op, data, self.timeout).await?;
         Ok(protocol::read_response(&b)?)
     }

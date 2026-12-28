@@ -436,6 +436,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64",
+ "futures-util",
  "koris-protocol",
  "msgtrans",
  "serde",
@@ -448,7 +449,7 @@ dependencies = [
 [[package]]
 name = "koris-protocol"
 version = "0.1.0"
-source = "git+https://github.com/privchat/koris-protocol.git?rev=d72a11a206a3e88e06044d251d6183846c3813fd#d72a11a206a3e88e06044d251d6183846c3813fd"
+source = "git+https://github.com/privchat/koris-protocol.git?rev=50989f547d427142e902ca89b30cdd5a57e4be89#50989f547d427142e902ca89b30cdd5a57e4be89"
 dependencies = [
  "base64",
  "serde",

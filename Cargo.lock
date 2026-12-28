@@ -449,7 +449,7 @@ dependencies = [
 [[package]]
 name = "koris-protocol"
 version = "0.1.0"
-source = "git+https://github.com/privchat/koris-protocol.git?rev=50989f547d427142e902ca89b30cdd5a57e4be89#50989f547d427142e902ca89b30cdd5a57e4be89"
+source = "git+https://github.com/privchat/koris-protocol.git?rev=e5677ed1080e120d5edaf899ddace8f2df065f60#e5677ed1080e120d5edaf899ddace8f2df065f60"
 dependencies = [
  "base64",
  "serde",

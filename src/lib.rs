@@ -116,3 +116,44 @@ pub use services::*;
 
 mod maintenance;
 pub use maintenance::*;
+
+/// Classification for a single write, never an automatic replay policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriteFailure {
+    RejectedBeforeRaft,
+    Capacity,
+    OutcomeUnknown,
+    Other,
+}
+
+impl WriteFailure {
+    pub fn classify(error: &anyhow::Error) -> Self {
+        let Some(RemoteError(e)) = error.downcast_ref::<RemoteError>() else {
+            return Self::OutcomeUnknown;
+        };
+        match (e.code, e.message.as_str()) {
+            (8, "proposal queue saturated" | "request capacity exhausted") => Self::RejectedBeforeRaft,
+            (8, _) => Self::Capacity,
+            (4 | 14, _) => Self::OutcomeUnknown,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[test]
+fn write_failure_requires_exact_admission_signal() {
+    use WriteFailure::*;
+    for (code, message, expected) in [
+        (8, "proposal queue saturated", RejectedBeforeRaft),
+        (8, "request capacity exhausted", RejectedBeforeRaft),
+        (8, "proposal queue saturated!", Capacity),
+        (8, "response too large", Capacity),
+        (14, "proposal queue saturated", OutcomeUnknown),
+        (4, "", OutcomeUnknown),
+        (3, "", Other),
+    ] {
+        let e = RemoteError(protocol::Error { code, message: message.into() });
+        assert_eq!(WriteFailure::classify(&e.into()), expected);
+    }
+    assert_eq!(WriteFailure::classify(&anyhow::anyhow!("closed")), OutcomeUnknown);
+}

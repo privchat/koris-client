@@ -1,6 +1,8 @@
 //! Disposable test server only. Exercise a typed Rust namespace from Kotlin.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use koris_client::{protocol, Client, ConnectOptions, RemoteError, TlsPolicy};
+use koris_client::{
+    protocol, Client, ConnectOptions, RemoteError, SessionMode, TlsPolicy, WriteFailure,
+};
 use serde_json::json;
 use std::{env, time::Duration};
 
@@ -150,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
                 .await
                 .unwrap_err();
             anyhow::ensure!(e.downcast_ref::<RemoteError>().is_none());
+            anyhow::ensure!(WriteFailure::classify(&e) == WriteFailure::OutcomeUnknown);
             return Ok(());
         }
         Some("check-lost") => {
@@ -170,25 +173,25 @@ async fn main() -> anyhow::Result<()> {
         }
         Some("budget") => {
             let other = Client::connect(([127, 0, 0, 1], port).into(), None, None).await?;
-            let req =
-                json!({"id":1,"key":STANDARD.encode(b"budget"),"start_revision":1,"coalesce_ms":0});
-            client.call("watch.subscribe", req.clone()).await?;
+            let owner = client.subscribe(b"budget", 1, 0).await?;
+            let ns = other.namespace("continuity")?;
+            let lease = ns
+                .register("rust", "a", "127.0.0.1".parse()?, 3, SessionMode::Portable)
+                .await?;
             let err = other
-                .call("watch.subscribe", req.clone())
+                .subscribe(b"budget", 1, 10)
                 .await
-                .unwrap_err();
-            anyhow::ensure!(err
-                .downcast_ref::<RemoteError>()
-                .is_some_and(|e| e.0.code == 8));
-            client.call("watch.cancel", json!({"id":1})).await?;
-            tokio::time::timeout(Duration::from_secs(3), async {
+                .err()
+                .ok_or_else(|| anyhow::anyhow!("watch budget not enforced"))?;
+            anyhow::ensure!(WriteFailure::classify(&err) == WriteFailure::Capacity);
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            anyhow::ensure!(ns.addresses("rust").await?.len() == 1);
+            owner.cancel().await?;
+            let mut restored = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
-                    match other.call("watch.subscribe", req.clone()).await {
-                        Ok(_) => return Ok::<_, anyhow::Error>(()),
-                        Err(e)
-                            if e.downcast_ref::<RemoteError>()
-                                .is_some_and(|e| e.0.code == 8) =>
-                        {
+                    match other.subscribe(b"budget", 1, 10).await {
+                        Ok(sub) => return Ok::<_, anyhow::Error>(sub),
+                        Err(e) if WriteFailure::classify(&e) == WriteFailure::Capacity => {
                             tokio::time::sleep(Duration::from_millis(10)).await
                         }
                         Err(e) => return Err(e),
@@ -196,6 +199,14 @@ async fn main() -> anyhow::Result<()> {
                 }
             })
             .await??;
+            client.put(b"budget", b"live").await?;
+            let hint = tokio::time::timeout(Duration::from_secs(3), restored.next()).await??;
+            anyhow::ensure!(hint["refresh"] == true);
+            restored.cancel().await?;
+            other
+                .call("lease.revoke", json!({"ID":lease.id.to_string()}))
+                .await?;
+            anyhow::ensure!(ns.addresses("rust").await?.is_empty());
             other.disconnect().await?;
         }
         Some("seed") => kv.put("from-rust", "Rust → Kotlin".as_bytes()).await?,

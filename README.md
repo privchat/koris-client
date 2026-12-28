@@ -76,3 +76,9 @@ Calls through a retained client after withdrawal fail locally with code 14.
 A canceled status query may still produce a late response in the msgtrans
 event stream. Only the exact maintenance notice changes a healthy connection
 to Draining. If the notice is lost, connection closure withdraws the member.
+
+### Write outcomes and continuity
+
+For a failed single write use `WriteFailure::classify(&error)` on the returned anyhow error. Only `RejectedBeforeRaft` confirms refusal before Raft. A caller may back off within its deadline. `Capacity` includes response overflow. `OutcomeUnknown` includes deadline, unavailable and lost responses. Reconcile against authoritative state before considering a retry. `Other` carries no retry guarantee. No automatic write replay. Keep cancellation separate.
+
+A refused Watch does not transfer its session. After capacity returns, subscribe again with a fresh ID and a safe cursor, or reload a snapshot on compaction. The live budget fixture keeps a portable lease active while another connection holds the only Watch slot, then verifies an actual refresh on the original connection.

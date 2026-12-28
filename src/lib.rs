@@ -132,7 +132,9 @@ impl WriteFailure {
             return Self::OutcomeUnknown;
         };
         match (e.code, e.message.as_str()) {
-            (8, "proposal queue saturated" | "request capacity exhausted") => Self::RejectedBeforeRaft,
+            (8, "proposal queue saturated" | "request capacity exhausted") => {
+                Self::RejectedBeforeRaft
+            }
             (8, _) => Self::Capacity,
             (4 | 14, _) => Self::OutcomeUnknown,
             _ => Self::Other,
@@ -152,8 +154,14 @@ fn write_failure_requires_exact_admission_signal() {
         (4, "", OutcomeUnknown),
         (3, "", Other),
     ] {
-        let e = RemoteError(protocol::Error { code, message: message.into() });
+        let e = RemoteError(protocol::Error {
+            code,
+            message: message.into(),
+        });
         assert_eq!(WriteFailure::classify(&e.into()), expected);
     }
-    assert_eq!(WriteFailure::classify(&anyhow::anyhow!("closed")), OutcomeUnknown);
+    assert_eq!(
+        WriteFailure::classify(&anyhow::anyhow!("closed")),
+        OutcomeUnknown
+    );
 }

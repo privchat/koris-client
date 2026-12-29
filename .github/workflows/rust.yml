@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: 18ccc87abdf26991c9e4cdd5922cf2436683aeff
+          ref: c2f1ee27e2a7417f01d49f9fa1fbef436ca4c441
           path: target/live-server
           persist-credentials: false
       - name: Verify subscriptions, planned withdrawal and abrupt disconnect

@@ -289,6 +289,7 @@ async fn real_server() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "requires KORIS_BIN"]
 async fn maintenance_routes() -> anyhow::Result<()> {
+    use anyhow::Context;
     use tokio::time::timeout;
     let budget = Duration::from_secs(20);
     let dir = tempfile::tempdir()?;
@@ -355,7 +356,11 @@ async fn maintenance_routes() -> anyhow::Result<()> {
     }
     let mut members = vec![];
     for c in &clients {
-        members.push(c.monitor_maintenance().await?);
+        members.push(
+            c.monitor_maintenance()
+                .await
+                .context("subscribe to maintenance")?,
+        );
     }
     assert!(Routes::new(vec![
         clients[0].monitor_maintenance().await?,
@@ -363,10 +368,36 @@ async fn maintenance_routes() -> anyhow::Result<()> {
     ])
     .is_err());
     let mut states = members.iter().map(Member::subscribe).collect::<Vec<_>>();
+    // This test starts three new voters together. A local leader observation
+    // can precede the other voters finishing their initial elections. Require
+    // the whole fixture to agree across a heartbeat before testing withdrawal.
+    let mut previous = None;
+    timeout(budget, async {
+        loop {
+            let mut observations = Vec::new();
+            for client in &clients {
+                let status = client.status().await.context("bootstrap status")?;
+                observations.push(bootstrap_view(&status));
+            }
+            if let Some(view) = stable_view(&observations) {
+                if previous == Some(view) && members.iter().any(|m| m.id() == view.0) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                previous = Some(view);
+            } else {
+                previous = None;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("initial voters did not converge")??;
     let routes = Routes::new(members)?;
     let old = routes.await_leader(budget).await?;
     let index = |c: &Client| clients.iter().position(|n| std::ptr::eq(n, c)).unwrap();
-    old.put(b"before", b"ok").await?;
+    old.put(b"before", b"ok")
+        .await
+        .context("initial leader write")?;
     let lease = old
         .namespace("routes")?
         .register(
@@ -376,9 +407,13 @@ async fn maintenance_routes() -> anyhow::Result<()> {
             15,
             SessionMode::Portable,
         )
-        .await?;
+        .await
+        .context("register portable lease")?;
     let lease_id = lease.id;
-    let mut original = old.subscribe(b"after", 1, 0).await?;
+    let mut original = old
+        .subscribe(b"after", 1, 0)
+        .await
+        .context("initial watch")?;
     let i = index(old);
     // A second route has an independent downlink. After enrollment, hold
     // all server bytes (including the notice) until the leader closes it.
@@ -445,7 +480,7 @@ async fn maintenance_routes() -> anyhow::Result<()> {
     })
     .await?;
     release.send(()).unwrap();
-    delayed.status().await?;
+    delayed.status().await.context("relay status")?;
     assert_eq!(*missed.borrow(), MemberState::Ready);
     pause.send(()).unwrap();
     assert!(Command::new("kill")
@@ -457,13 +492,30 @@ async fn maintenance_routes() -> anyhow::Result<()> {
     assert_eq!(denied.downcast_ref::<RemoteError>().unwrap().0.code, 14);
     let new = routes.await_leader(budget).await?;
     assert_ne!(index(new), i);
-    assert_eq!(new.get(b"before").await?, Some(b"ok".to_vec()));
+    assert_eq!(
+        new.get(b"before").await.context("read after handoff")?,
+        Some(b"ok".to_vec())
+    );
     let ns = new.namespace("routes")?;
-    assert_eq!(ns.resume(lease).await?.id, lease_id);
-    assert_eq!(ns.addresses("orders").await?.len(), 1);
-    new.put(b"after", b"ok").await?;
+    assert_eq!(
+        ns.resume(lease).await.context("resume portable lease")?.id,
+        lease_id
+    );
+    assert_eq!(
+        ns.addresses("orders")
+            .await
+            .context("lookup resumed lease")?
+            .len(),
+        1
+    );
+    new.put(b"after", b"ok")
+        .await
+        .context("write after handoff")?;
     // Recovery is explicit. A new subscription replays the gap independently.
-    let mut replacement = new.subscribe(b"after", 1, 0).await?;
+    let mut replacement = new
+        .subscribe(b"after", 1, 0)
+        .await
+        .context("restore watch")?;
     assert_eq!(
         timeout(budget, replacement.next()).await??["events"]
             .as_array()
@@ -487,4 +539,35 @@ async fn maintenance_routes() -> anyhow::Result<()> {
         .await
         .is_err());
     Ok(())
+}
+
+// Only the disposable cold-start fixture requires unanimous convergence.
+// Normal routing must remain usable when a follower is unavailable.
+fn bootstrap_view(s: &serde_json::Value) -> Option<(u64, u64)> {
+    fn positive(value: &serde_json::Value) -> Option<u64> {
+        value
+            .as_u64()
+            .or_else(|| value.as_str()?.parse().ok())
+            .filter(|n| *n > 0)
+    }
+    positive(&s["header"]["revision"])?;
+    positive(&s["raftAppliedIndex"])?;
+    Some((positive(&s["leader"])?, positive(&s["raftTerm"])?))
+}
+
+fn stable_view(views: &[Option<(u64, u64)>]) -> Option<(u64, u64)> {
+    let first = (*views.first()?)?;
+    views.iter().all(|v| *v == Some(first)).then_some(first)
+}
+
+#[test]
+fn bootstrap_requires_applied_revision_and_consistent_election() {
+    let mut status = serde_json::json!({"leader":"8","raftTerm":3,"raftAppliedIndex":"2"});
+    assert_eq!(bootstrap_view(&status), None);
+    status["header"] = serde_json::json!({"revision":"1"});
+    let good = bootstrap_view(&status);
+    assert_eq!(stable_view(&[good; 3]), Some((8, 3)));
+    for other in [None, Some((8, 4)), Some((7, 3))] {
+        assert_eq!(stable_view(&[good, good, other]), None);
+    }
 }

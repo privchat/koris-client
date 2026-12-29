@@ -3,6 +3,15 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  msrv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.88.0 --profile minimal
+      - run: cargo +1.88.0 check --locked --workspace --all-targets
   test:
     runs-on: ubuntu-24.04
     steps:
@@ -15,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: c2f1ee27e2a7417f01d49f9fa1fbef436ca4c441
+          ref: ff9514930f381bc40549ec2c8be6176913d7f898
           path: target/live-server
           persist-credentials: false
       - name: Verify subscriptions, planned withdrawal and abrupt disconnect

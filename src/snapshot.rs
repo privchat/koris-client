@@ -216,7 +216,7 @@ impl SnapshotCache {
             .create(true)
             .truncate(false)
             .open(name)?;
-        f.lock()?;
+        fs2::FileExt::lock_exclusive(&f)?;
         Ok(f)
     }
     pub fn store(&self, s: &RevisionSnapshot) -> anyhow::Result<()> {

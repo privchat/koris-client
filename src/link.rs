@@ -274,9 +274,10 @@ impl Client {
             !key.is_empty() && revision > 0 && window_ms <= 1000,
             "invalid watch"
         );
+        #[allow(deprecated, reason = "try_update is unavailable on Rust 1.88")]
         let id = self
             .next
-            .try_update(
+            .fetch_update(
                 std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed,
                 |i| i.checked_add(1),

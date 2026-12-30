@@ -21,15 +21,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked --all-targets
       - run: cargo test --locked --doc
-      - uses: actions/checkout@v7.0.1
-        with:
-          repository: privchat/Koris
-          ref: ff9514930f381bc40549ec2c8be6176913d7f898
-          path: target/live-server
-          persist-credentials: false
       - name: Verify subscriptions, planned withdrawal and abrupt disconnect
         env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
         run: |
-          cargo build --locked --manifest-path target/live-server/Cargo.toml --bin koris
-          KORIS_BIN="$PWD/target/live-server/target/debug/koris" cargo test --locked --test live -- --include-ignored
+          cargo install --locked --version =0.1.0 --root "$RUNNER_TEMP/koris" koris
+          KORIS_BIN="$RUNNER_TEMP/koris/bin/koris" cargo test --locked --test live -- --include-ignored

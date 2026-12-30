@@ -2,6 +2,8 @@
 
 Rust SDK for Koris over msgtrans. The Koris package also exposes this crate as `koris::client`. No server, Raft, protobuf or storage dependencies.
 
+Install [koris-client 0.1.0](https://crates.io/crates/koris-client/0.1.0) with `cargo add koris-client@=0.1.0`. The SDK resolves `koris-protocol 0.1.0` and `msgtrans 2.1.0` from crates.io. For live tests, install `cargo install --locked --version 0.1.0 koris` and run `KORIS_BIN="$(command -v koris)" cargo test --locked --test live -- --include-ignored`.
+
 ```rust
 use koris_client::Client;
 
@@ -48,6 +50,8 @@ For CA rotation, test old roots, overlapping roots and new roots on fresh connec
 
 Enable `--handoff-on-term` on every member. Connect one authenticated client per
 member using the same identity and scope. Enroll each connection once.
+
+Install [koris-client 0.1.0](https://crates.io/crates/koris-client/0.1.0) with `cargo add koris-client@=0.1.0`. The SDK resolves `koris-protocol 0.1.0` and `msgtrans 2.1.0` from crates.io. For live tests, install `cargo install --locked --version 0.1.0 koris` and run `KORIS_BIN="$(command -v koris)" cargo test --locked --test live -- --include-ignored`.
 
 ```rust
 use koris_client::{Client, Routes};

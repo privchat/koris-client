@@ -12,7 +12,7 @@ fs2 = "0.4.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde_json = "1"
 koris-protocol = { version = "=0.1.0", git = "https://github.com/privchat/koris-protocol.git", rev = "2f1d4a10977f0807b70c5c4e5ba42451960d0e4d" }
-msgtrans = { version = "=2.1.0", git = "https://github.com/zoujiaqing/msgtrans.git", rev = "bc3f58e79c26f5b31164aa55a0aed323d2d302b7", default-features = false, features = ["tcp-tls"] }
+msgtrans = { version = "=2.1.0", git = "https://github.com/zoujiaqing/msgtrans.git", rev = "f4d167471b4873d52f3b88d584979faad0136d1e", default-features = false, features = ["tcp-tls"] }
 tokio = { version = "1", features = ["time","sync","rt","macros"] }
 base64 = "0.22"
 anyhow = "1"
